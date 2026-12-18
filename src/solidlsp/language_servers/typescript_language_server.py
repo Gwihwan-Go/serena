@@ -16,7 +16,8 @@ from solidlsp import ls_types
 from solidlsp.ls import LanguageServerDependencyProvider, LanguageServerDependencyProviderSinglePath, SolidLanguageServer
 from solidlsp.ls_config import LanguageServerConfig
 from solidlsp.ls_utils import PlatformId, PlatformUtils
-from solidlsp.lsp_protocol_handler.lsp_types import InitializeParams
+from solidlsp.lsp_protocol_handler.lsp_types import InitializeParams, Location
+from solidlsp.request_budget import remaining_timeout
 from solidlsp.settings import SolidLSPSettings
 
 from .common import RuntimeDependency, RuntimeDependencyCollection, build_npm_install_command
@@ -108,6 +109,20 @@ class TypeScriptLanguageServer(SolidLanguageServer):
         complete (or the timeout expires).
         """
         self._indexing_complete.clear()
+
+    @override
+    def _send_references_request(self, relative_file_path: str, line: int, column: int) -> list[Location] | None:
+        # Opening a file can start project loading after initialize has completed.
+        # An empty first response is provisional: wait for progress, then retry once.
+        response = super()._send_references_request(relative_file_path, line, column)
+        if not response:
+            if not self.wait_for_indexing(remaining_timeout(self.INDEXING_PROGRESS_TIMEOUT)):
+                raise TimeoutError("TypeScript project is still loading; retry find_refs after indexing completes")
+            log.info("Retrying empty TypeScript references once: %s", relative_file_path)
+            response = super()._send_references_request(relative_file_path, line, column)
+            if not self._indexing_complete.is_set():
+                raise TimeoutError("TypeScript project is still loading; reference results are not ready")
+        return response
 
     def _create_dependency_provider(self) -> LanguageServerDependencyProvider:
         return self.DependencyProvider(self._custom_settings, self._ls_resources_dir)

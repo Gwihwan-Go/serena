@@ -341,7 +341,7 @@ class SolidLanguageServer(ABC):
     """
 
     CACHE_FOLDER_NAME = "cache"
-    RAW_DOCUMENT_SYMBOLS_CACHE_VERSION = 1
+    RAW_DOCUMENT_SYMBOLS_CACHE_VERSION = 2
     """
     global version identifier for raw symbol caches; an LS-specific version is defined separately and combined with this.
     This should be incremented whenever there is a change in the way raw document symbols are stored.
@@ -350,7 +350,7 @@ class SolidLanguageServer(ABC):
     """
     RAW_DOCUMENT_SYMBOL_CACHE_FILENAME = "raw_document_symbols.pkl"
     RAW_DOCUMENT_SYMBOL_CACHE_FILENAME_LEGACY_FALLBACK = "document_symbols_cache_v23-06-25.pkl"
-    DOCUMENT_SYMBOL_CACHE_VERSION = 4
+    DOCUMENT_SYMBOL_CACHE_VERSION = 5
     DOCUMENT_SYMBOL_CACHE_FILENAME = "document_symbols.pkl"
 
     # Directories that should always be ignored regardless of language:
@@ -1151,6 +1151,10 @@ class SolidLanguageServer(ABC):
                 unique_files,
             )
 
+    def is_reference_file(self, relative_file_path: str) -> bool:
+        """Whether the file participates in the server's current build context."""
+        return True
+
     def request_references(self, relative_file_path: str, line: int, column: int) -> list[ls_types.Location]:
         """
         Raise a [textDocument/references](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_references) request to the Language Server
@@ -1324,9 +1328,11 @@ class SolidLanguageServer(ABC):
             # check for cached result
             cache_key = relative_file_path
             response = get_cached_raw_document_symbols(cache_key, fd)
-            if response is not None:
+            if response:
                 return response
 
+            # Empty results may be provisional during project import.
+            self._raw_document_symbols_cache.pop(cache_key, None)
             # no cached result, query language server
             log.debug(f"Requesting document symbols for {relative_file_path} from the Language Server")
             response = self.server.send.document_symbol(
@@ -1334,7 +1340,8 @@ class SolidLanguageServer(ABC):
             )
 
             # update cache
-            self._raw_document_symbols_cache[cache_key] = (fd.content_hash, response)
+            if response:
+                self._raw_document_symbols_cache[cache_key] = (fd.content_hash, response)
             self._raw_document_symbols_cache_is_modified = True
 
             return response
@@ -1385,7 +1392,7 @@ class SolidLanguageServer(ABC):
                 log.debug("perf: document_symbols_cache MISS path=%s", relative_file_path)
             else:
                 file_hash, document_symbols = file_hash_and_result
-                if file_hash == file_data.content_hash:
+                if file_hash == file_data.content_hash and document_symbols.root_symbols:
                     log.debug("Returning cached document symbols for %s", relative_file_path)
                     log.debug("perf: document_symbols_cache HIT path=%s", relative_file_path)
                     return document_symbols
@@ -1458,22 +1465,23 @@ class SolidLanguageServer(ABC):
                 adding overload indices for symbols with the same name under the same parent.
                 """
                 # apply name normalization and count occurrences of each symbol name
-                total_name_counts: dict[str, int] = defaultdict(lambda: 0)
+                total_name_counts: dict[tuple[str | None, str], int] = defaultdict(lambda: 0)
                 for symbol in symbols:
                     name = self._normalize_symbol_name(symbol, relative_file_path=relative_file_path)
                     symbol["name"] = name
-                    total_name_counts[name] += 1
+                    total_name_counts[(symbol.get("receiver_name"), name)] += 1
 
                 # convert symbols to the unified representation and
                 #  * add overload indices where necessary
                 #  * ensure that the "parent" field is set correctly
-                name_counts: dict[str, int] = defaultdict(lambda: 0)
+                name_counts: dict[tuple[str | None, str], int] = defaultdict(lambda: 0)
                 unified_symbols = []
                 for symbol in symbols:
                     usymbol = convert_to_unified_symbol(symbol)
-                    if total_name_counts[usymbol["name"]] > 1:
-                        usymbol["overload_idx"] = name_counts[usymbol["name"]]
-                    name_counts[usymbol["name"]] += 1
+                    identity = (usymbol.get("receiver_name"), usymbol["name"])
+                    if total_name_counts[identity] > 1:
+                        usymbol["overload_idx"] = name_counts[identity]
+                    name_counts[identity] += 1
                     usymbol["parent"] = parent
                     if "children" in usymbol:
                         usymbol["children"] = convert_symbols_with_common_parent(usymbol["children"], usymbol)  # type: ignore
@@ -1487,7 +1495,10 @@ class SolidLanguageServer(ABC):
 
             # update cache
             log.debug("Updating cached document symbols for %s", relative_file_path)
-            self._document_symbols_cache[cache_key] = (file_data.content_hash, document_symbols)
+            if document_symbols.root_symbols:
+                self._document_symbols_cache[cache_key] = (file_data.content_hash, document_symbols)
+            else:
+                self._document_symbols_cache.pop(cache_key, None)
             self._document_symbols_cache_is_modified = True
 
             return document_symbols

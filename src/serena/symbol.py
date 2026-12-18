@@ -336,6 +336,9 @@ class LanguageServerSymbol(Symbol, ToStringMixin):
 
     def iter_name_path_components_reversed(self) -> Iterator[NamePathComponent]:
         yield NamePathComponent(self.name, self.overload_idx)
+        # Go receivers qualify a method without inventing a type declaration in this file.
+        if receiver := self.symbol_root.get("receiver_name"):
+            yield NamePathComponent(receiver, None)
         for ancestor in self.iter_ancestors(up_to_symbol_kind=SymbolKind.File):
             yield NamePathComponent(ancestor.name, ancestor.overload_idx)
 
@@ -866,10 +869,22 @@ class LanguageServerSymbolRetriever:
         """Find all positionful symbols that can act as reference targets for a find_refs-style query."""
         symbol_candidates = self.find(name_path, substring_matching=False, within_relative_path=relative_file_path)
         symbols_by_key: dict[tuple[str | None, str, str, int | None, int | None], LanguageServerSymbol] = {}
+        excluded_files = set()
         for symbol in symbol_candidates:
             if not symbol.location.has_position_in_file():
                 continue
+            path = symbol.location.relative_path
+            assert path is not None
+            if not self.get_language_server(path).is_reference_file(path):
+                excluded_files.add(path)
+                continue
             symbols_by_key.setdefault(self._symbol_identity_key(symbol), symbol)
+        if not symbols_by_key and excluded_files:
+            raise ValueError(
+                "Reference targets are excluded by the current build configuration: "
+                + ", ".join(sorted(excluded_files))
+                + ". Choose an active file or configure the language server build flags/environment."
+            )
         return list(symbols_by_key.values())
 
     def _no_symbol_match_error(self, name_path_pattern: str, within_relative_path: str | None = None) -> ValueError:

@@ -171,6 +171,9 @@ class UnifiedSymbolInformation(TypedDict):
     with added fields for SolidLSP/Serena use.
     """
 
+    receiver_name: NotRequired[str]
+    """Go receiver qualifier; does not represent a type declaration in this file."""
+
     deprecated: NotRequired[bool]
     """ Indicates if this symbol is deprecated.
 

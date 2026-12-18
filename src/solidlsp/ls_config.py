@@ -295,12 +295,7 @@ class Language(str, Enum):
             case self.LEAN4:
                 return FilenameMatcher("*.lean")
             case self.VUE:
-                path_patterns = ["*.vue"]
-                for prefix in ["c", "m", ""]:
-                    for postfix in ["x", ""]:
-                        for base_pattern in ["ts", "js"]:
-                            path_patterns.append(f"*.{prefix}{base_pattern}{postfix}")
-                return FilenameMatcher(*path_patterns)
+                return FilenameMatcher("*.vue")
             case self.POWERSHELL:
                 return FilenameMatcher("*.ps1", "*.psm1", "*.psd1")
             case self.PASCAL:

@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import pathlib
+import re
 import subprocess
 from collections.abc import Hashable
 from typing import Any, cast
@@ -13,6 +14,7 @@ from solidlsp.ls import RawDocumentSymbol, SolidLanguageServer
 from solidlsp.ls_config import LanguageServerConfig
 from solidlsp.lsp_protocol_handler.lsp_types import InitializeParams
 from solidlsp.lsp_protocol_handler.server import ProcessLaunchInfo
+from solidlsp.request_budget import remaining_timeout
 from solidlsp.settings import SolidLSPSettings
 
 log = logging.getLogger(__name__)
@@ -22,6 +24,25 @@ class Gopls(SolidLanguageServer):
     """
     Provides Go specific instantiation of the LanguageServer class using gopls.
     """
+
+    @override
+    def is_reference_file(self, relative_file_path: str) -> bool:
+        # Let Go evaluate build tags, GOOS/GOARCH and cgo; do not guess from filenames.
+        settings = self._custom_settings.settings.get("gopls_settings") or {}
+        path = pathlib.Path(self.repository_root_path, relative_file_path)
+        try:
+            result = subprocess.run(
+                ["go", "list", "-e", "-find", "-json=IgnoredGoFiles", *settings.get("buildFlags", []), "."],
+                cwd=path.parent,
+                env={**os.environ, **settings.get("env", {})},
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=remaining_timeout(10),
+            )
+            return path.name not in json.loads(result.stdout).get("IgnoredGoFiles", [])
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            raise RuntimeError(f"Cannot determine Go build context for {relative_file_path}: {exc}") from exc
 
     @override
     def is_ignored_dirname(self, dirname: str) -> bool:
@@ -174,7 +195,7 @@ class Gopls(SolidLanguageServer):
 
         The fingerprint includes gopls_settings and selected env vars that affect symbol discovery.
         """
-        normalize_symbol_name_version = 1
+        normalize_symbol_name_version = 2
         gopls_settings_raw = self._custom_settings.settings.get("gopls_settings")
 
         gopls_settings: dict | None
@@ -208,7 +229,17 @@ class Gopls(SolidLanguageServer):
 
     @override
     def _normalize_symbol_name(self, symbol: RawDocumentSymbol, relative_file_path: str) -> str:
-        return symbol["name"].rsplit(".", 1)[-1]
+        name = symbol["name"].rsplit(".", 1)[-1]
+        if symbol["kind"] == 6:  # Method: gopls may omit the receiver from its name.
+            receiver = re.fullmatch(r"\(?\*?(\w+)(?:\[[^]]*\])?\)?\.\w+", symbol["name"])
+            if receiver is None:
+                with self._open_file_context(relative_file_path, open_in_ls=False) as fd:
+                    start = symbol.get("range", symbol.get("location", {}).get("range"))["start"]["line"]
+                    declaration = "\n".join(fd.contents.splitlines()[start:])
+                receiver = re.match(r"\s*func\s*\(\s*(?:\w+\s+)?\*?(\w+)(?:\s*\[[^]]*\])?\s*\)", declaration)
+            if receiver:
+                symbol["receiver_name"] = receiver.group(1)
+        return name
 
     def _start_server(self) -> None:
         """Start gopls server process"""

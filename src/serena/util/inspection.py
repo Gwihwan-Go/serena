@@ -50,17 +50,14 @@ def determine_programming_language_composition(repo_path: str) -> dict[Language,
             # Flow only participates when the repo actually uses Flow.
             continue
         matcher = language.get_source_fn_matcher()
-        if flow_present and language in (Language.TYPESCRIPT, Language.TYPESCRIPT_VTS, Language.VUE):
+        if flow_present and language in (Language.TYPESCRIPT, Language.TYPESCRIPT_VTS):
             # With a .flowconfig present, *.js belongs to the Flow server —
             # neither tsserver nor the Vue LS can parse Flow syntax. Count the
             # JS-superset languages by their own file families only, so Flow
             # outranks them in the language ordering (per-file routing picks
             # the first matching server in that order).
             from solidlsp.ls_config import FilenameMatcher as _FM
-            if language == Language.VUE:
-                matcher = _FM("*.vue")
-            else:
-                matcher = _FM("*.ts", "*.tsx", "*.mts", "*.cts")
+            matcher = _FM("*.ts", "*.tsx", "*.mts", "*.cts")
         count = 0
 
         for file_path in all_files:
